@@ -26,6 +26,9 @@ type MarketSnapshot struct {
 	EntryPrice float64
 }
 
+// StrategyDefinition decides entries. The backtester closes positions with the
+// same exit rules as live trading; returning SignalSell while Position is true
+// additionally closes at the next open.
 type StrategyDefinition interface {
 	Name() string
 	Decide(snapshot MarketSnapshot) Signal
@@ -46,7 +49,8 @@ func GetStrategy(name string) (StrategyDefinition, error) {
 }
 
 func StrategyNames() []string {
-	names := make([]string, 0, len(registeredStrategies))
+	names := make([]string, 0, len(registeredStrategies)+1)
+	names = append(names, TrendStrategyName, TrendShortStrategyName)
 	for name := range registeredStrategies {
 		names = append(names, name)
 	}
@@ -65,12 +69,8 @@ func (classicBullStrategy) Decide(snapshot MarketSnapshot) Signal {
 	if i < 2 || i >= len(ohlcv.Closes) {
 		return SignalHold
 	}
-	price := ohlcv.Closes[i]
 	if snapshot.Position {
-		if price <= snapshot.EntryPrice*(1-snapshot.Config.Backtest.FeePct/100) {
-			return SignalHold
-		}
-		return SignalSell
+		return SignalHold // exits follow the shared exitTracker rules
 	}
 	// Same decision path as the live loops: shared signals + shared rules.
 	sig, err := computeEntrySignalsAt(ohlcv, i, cfg, snapshot.Tendency)
@@ -94,12 +94,8 @@ func (scalpBullStrategy) Decide(snapshot MarketSnapshot) Signal {
 	if i < 2 || i >= len(ohlcv.Closes) {
 		return SignalHold
 	}
-	price := ohlcv.Closes[i]
 	if snapshot.Position {
-		if price >= snapshot.EntryPrice*(1+cfg.Backtest.FeePct/100) {
-			return SignalSell
-		}
-		return SignalHold
+		return SignalHold // exits follow the shared exitTracker rules
 	}
 	// Same decision path as the live loops: shared signals feed the scalp
 	// evaluator, so backtests honor ADX/volume exactly like live trading.
@@ -107,7 +103,7 @@ func (scalpBullStrategy) Decide(snapshot MarketSnapshot) Signal {
 	if err != nil {
 		return SignalHold
 	}
-	eval := evaluateScalp(scalpInputFromSignals(sig, cfg, true, ohlcv.Closes[:i+1]))
+	eval := evaluateScalp(scalpInputFromSignals(sig, cfg, true, liveWindow(ohlcv, i, cfg).Closes))
 	if eval.RegimeBlocked || eval.ExtremeBlocked {
 		return SignalHold
 	}

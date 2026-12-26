@@ -141,6 +141,8 @@ func (c *Config) Validate() []error {
 		}
 	}
 
+	errs = append(errs, c.TrendParams().Validate()...)
+
 	if c.AI.Enabled && (c.AI.MinConfidence < 0 || c.AI.MinConfidence > 1) {
 		errs = append(errs, fmt.Errorf("ai.min-confidence must be between 0 and 1"))
 	}
@@ -180,6 +182,9 @@ func (c *Config) Validate() []error {
 	}
 	if c.Backtest.FeePct < 0 {
 		errs = append(errs, fmt.Errorf("backtest.fee-pct must be greater than or equal to 0"))
+	}
+	if c.Backtest.SlippagePct < 0 {
+		errs = append(errs, fmt.Errorf("backtest.slippage-pct must be greater than or equal to 0"))
 	}
 	if c.API.Address == "" {
 		errs = append(errs, fmt.Errorf("api.address must not be empty"))

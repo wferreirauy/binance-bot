@@ -12,41 +12,33 @@ func RoundFloat(val float64, precision uint) float64 {
 	return math.Round(val*ratio) / ratio
 }
 
-// CalculateRSI computes the Relative Strength Index
+// CalculateRSI computes the Relative Strength Index with Wilder's smoothing.
 func CalculateRSI(prices []float64, period int) []float64 {
-	if len(prices) < period {
+	if period <= 0 || len(prices) <= period {
 		return []float64{}
 	}
 
-	rsiValues := make([]float64, 0, len(prices)-period+1)
+	rsiValues := make([]float64, 0, len(prices)-period)
 
-	var gains, losses float64
-	for i := 1; i <= period; i++ {
+	var avgGain, avgLoss float64
+	for i := 1; i < len(prices); i++ {
 		change := prices[i] - prices[i-1]
-		if change > 0 {
-			gains += change
+		gain, loss := math.Max(change, 0), math.Max(-change, 0)
+		if i <= period {
+			avgGain += gain / float64(period)
+			avgLoss += loss / float64(period)
+			if i < period {
+				continue
+			}
 		} else {
-			losses -= change
+			avgGain = (avgGain*float64(period-1) + gain) / float64(period)
+			avgLoss = (avgLoss*float64(period-1) + loss) / float64(period)
 		}
-	}
-
-	avgGain := gains / float64(period)
-	avgLoss := losses / float64(period)
-	initialRS := avgGain / avgLoss
-	rsiValues = append(rsiValues, 100-(100/(1+initialRS)))
-
-	for i := period; i < len(prices); i++ {
-		change := prices[i] - prices[i-1]
-		if change > 0 {
-			avgGain = ((avgGain * float64(period-1)) + change) / float64(period)
-			avgLoss = (avgLoss * float64(period-1)) / float64(period)
-		} else {
-			avgGain = (avgGain * float64(period-1)) / float64(period)
-			avgLoss = ((avgLoss * float64(period-1)) - change) / float64(period)
+		if avgGain+avgLoss == 0 {
+			rsiValues = append(rsiValues, 50) // flat market: neither gains nor losses
+			continue
 		}
-
-		rs := avgGain / avgLoss
-		rsiValues = append(rsiValues, 100-(100/(1+rs)))
+		rsiValues = append(rsiValues, 100*avgGain/(avgGain+avgLoss))
 	}
 
 	return rsiValues

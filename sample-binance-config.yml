@@ -19,7 +19,7 @@ order-management:
 fees:
   enabled: true
   default-taker-pct: 0.1      # fallback taker fee percent when Binance fee lookup is unavailable
-  buffer-pct: 0.05            # extra target buffer subtracted from take-profit decisions
+  buffer-pct: 0.05            # safety margin added to the take-profit target
   buy-back-buffer-pct: 0.2    # percent withheld when sizing round-trip orders & retrying after insufficient balance (default 0.2)
 
 tendency:
@@ -65,6 +65,20 @@ trailing-stop:
   enabled: true
   activation-pct: 1.5  # activate after 1.5% profit
   trailing-pct: 1.0    # trail by 1.0% from peak
+
+# Trend-following strategy used by `trend-trade` and `backtest --strategy trend`.
+# See "Trend-Trade" in README.md for the rules and measured results.
+trend:
+  interval: "4h"
+  entry-bars: 120      # buy above the 20-day high
+  exit-bars: 60        # sell below the 10-day low
+  atr-period: 14
+  atr-multiplier: 5    # trailing stop: highest price - 5 x ATR
+  target-vol-pct: 40   # invest less when annualized volatility exceeds this
+  vol-lookback: 180
+  # Only for `trend-trade --side short` (simulated) and `backtest --strategy trend-short`:
+  short-regime-days: 200   # short only below the 200-day average
+  futures-fee-pct: 0.05    # USDⓈ-M taker fee
 
 # Scalp mode: relaxed entry conditions for high-frequency micro-trading.
 # When enabled, uses a scoring system (min-score) instead of requiring ALL
@@ -144,6 +158,7 @@ rotation:
 backtest:
   initial-balance: 1000
   fee-pct: 0.1
+  slippage-pct: 0.05   # adverse price movement per fill
 
 api:
   address: "127.0.0.1:8080"

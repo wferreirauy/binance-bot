@@ -3,12 +3,13 @@ package exchange
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	binance_connector "github.com/binance/binance-connector-go"
@@ -35,7 +36,7 @@ func GetPrice(client *binance_connector.Client, symbol string) (float64, error) 
 }
 
 func GetAllTickerPrices(client *binance_connector.Client) (map[string]float64, error) {
-	resp, err := http.Get(BaseURL + "/api/v3/ticker/price")
+	resp, err := httpClient.Get(BaseURL + "/api/v3/ticker/price")
 	if err != nil {
 		return nil, fmt.Errorf("price: could not get all prices: %w", err)
 	}
@@ -145,12 +146,17 @@ func GetTendencyParams(client *binance_connector.Client, ticker, interval string
 	if err != nil {
 		return "", err
 	}
+	return TendencyFromCloses(hp, fastLen, slowLen, confirmBars), nil
+}
 
+// TendencyFromCloses is the decision behind GetTendencyParams, shared with the
+// backtester.
+func TendencyFromCloses(hp []float64, fastLen, slowLen, confirmBars int) string {
 	dema := indicator.CalculateDEMA(hp, fastLen)
 	ema, emaErr := indicator.CalculateEMA(hp, slowLen)
 	if emaErr != nil || len(ema) == 0 || len(dema) == 0 {
 		// Not enough data to evaluate — treat as unconfirmed rather than guessing.
-		return "flat", nil
+		return "flat"
 	}
 
 	n := len(dema)
@@ -172,24 +178,61 @@ func GetTendencyParams(client *binance_connector.Client, ticker, interval string
 	}
 	switch {
 	case up:
-		return "up", nil
+		return "up"
 	case down:
-		return "down", nil
+		return "down"
 	default:
-		return "flat", nil
+		return "flat"
 	}
 }
 
 // OHLCV stores full candlestick data
 type OHLCV struct {
-	Opens   []float64
-	Highs   []float64
-	Lows    []float64
-	Closes  []float64
-	Volumes []float64
+	OpenTimes []int64 // candle open times in Unix milliseconds
+	Opens     []float64
+	Highs     []float64
+	Lows      []float64
+	Closes    []float64
+	Volumes   []float64
 }
 
-// GetHistoricalOHLCV retrieves full OHLCV candlestick data for a period
+// Slice returns the candles in [from, to) without copying the data. Series that
+// are absent stay empty.
+func (o *OHLCV) Slice(from, to int) *OHLCV {
+	cut := func(s []float64) []float64 {
+		if to > len(s) {
+			return s
+		}
+		return s[from:to]
+	}
+	out := &OHLCV{Opens: cut(o.Opens), Highs: cut(o.Highs), Lows: cut(o.Lows), Closes: cut(o.Closes), Volumes: cut(o.Volumes)}
+	if to <= len(o.OpenTimes) {
+		out.OpenTimes = o.OpenTimes[from:to]
+	}
+	return out
+}
+
+func (o *OHLCV) append(k *binance_connector.KlinesResponse) error {
+	for _, field := range []struct {
+		name string
+		raw  string
+		dst  *[]float64
+	}{
+		{"open", k.Open, &o.Opens}, {"high", k.High, &o.Highs}, {"low", k.Low, &o.Lows},
+		{"close", k.Close, &o.Closes}, {"volume", k.Volume, &o.Volumes},
+	} {
+		v, err := strconv.ParseFloat(field.raw, 64)
+		if err != nil {
+			return fmt.Errorf("price: could not convert %s to float: %w", field.name, err)
+		}
+		*field.dst = append(*field.dst, v)
+	}
+	o.OpenTimes = append(o.OpenTimes, int64(k.OpenTime))
+	return nil
+}
+
+// GetHistoricalOHLCV retrieves full OHLCV candlestick data for a period. The
+// last candle is still forming.
 func GetHistoricalOHLCV(client *binance_connector.Client, symbol, interval string, period int) (*OHLCV, error) {
 	klines, err := client.NewKlinesService().Symbol(symbol).
 		Interval(interval).
@@ -198,41 +241,97 @@ func GetHistoricalOHLCV(client *binance_connector.Client, symbol, interval strin
 	if err != nil {
 		return nil, err
 	}
-
-	ohlcv := &OHLCV{
-		Opens:   make([]float64, 0, len(klines)),
-		Highs:   make([]float64, 0, len(klines)),
-		Lows:    make([]float64, 0, len(klines)),
-		Closes:  make([]float64, 0, len(klines)),
-		Volumes: make([]float64, 0, len(klines)),
-	}
-
+	ohlcv := &OHLCV{}
 	for _, k := range klines {
-		o, err := strconv.ParseFloat(k.Open, 64)
-		if err != nil {
-			return nil, fmt.Errorf("price: could not convert open to float: %w", err)
+		if err := ohlcv.append(k); err != nil {
+			return nil, err
 		}
-		h, err := strconv.ParseFloat(k.High, 64)
-		if err != nil {
-			return nil, fmt.Errorf("price: could not convert high to float: %w", err)
-		}
-		l, err := strconv.ParseFloat(k.Low, 64)
-		if err != nil {
-			return nil, fmt.Errorf("price: could not convert low to float: %w", err)
-		}
-		c, err := strconv.ParseFloat(k.Close, 64)
-		if err != nil {
-			return nil, fmt.Errorf("price: could not convert close to float: %w", err)
-		}
-		v, err := strconv.ParseFloat(k.Volume, 64)
-		if err != nil {
-			return nil, fmt.Errorf("price: could not convert volume to float: %w", err)
-		}
-		ohlcv.Opens = append(ohlcv.Opens, o)
-		ohlcv.Highs = append(ohlcv.Highs, h)
-		ohlcv.Lows = append(ohlcv.Lows, l)
-		ohlcv.Closes = append(ohlcv.Closes, c)
-		ohlcv.Volumes = append(ohlcv.Volumes, v)
 	}
 	return ohlcv, nil
+}
+
+const maxKlinesPerRequest = 1000
+
+// GetClosedAndForming returns `period` closed candles plus the candle still
+// forming, whose close is the current price. Decisions taken on closed candles
+// do not repaint and match what a backtest sees.
+func GetClosedAndForming(client *binance_connector.Client, symbol, interval string, period int) (closed, forming *OHLCV, err error) {
+	limit := period + 1
+	if limit > maxKlinesPerRequest {
+		limit = maxKlinesPerRequest
+	}
+	all, err := GetHistoricalOHLCV(client, symbol, interval, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	n := len(all.Closes)
+	if n < 3 {
+		return nil, nil, fmt.Errorf("price: only %d candles available for %s %s", n, symbol, interval)
+	}
+	return all.Slice(0, n-1), all.Slice(n-1, n), nil
+}
+
+// GetOHLCVRange downloads every closed candle opened in [start, end), a page at
+// a time with bounded concurrency.
+func GetOHLCVRange(client *binance_connector.Client, symbol, interval string, start, end time.Time) (*OHLCV, error) {
+	step, err := IntervalDuration(interval)
+	if err != nil {
+		return nil, err
+	}
+	stepMs := step.Milliseconds()
+	from := (start.UnixMilli() + stepMs - 1) / stepMs * stepMs
+	to := end.UnixMilli() / stepMs * stepMs // excludes the forming candle
+	if from >= to {
+		return nil, fmt.Errorf("price: empty range for %s %s", symbol, interval)
+	}
+	span := stepMs * maxKlinesPerRequest
+	pages := make([][]*binance_connector.KlinesResponse, (to-from+span-1)/span)
+	errs := make([]error, len(pages))
+	slots := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i := range pages {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			pageStart := from + int64(i)*span
+			pageEnd := min(pageStart+span, to) - 1
+			for attempt := 0; attempt < 4; attempt++ {
+				time.Sleep(time.Duration(attempt) * time.Second)
+				pages[i], errs[i] = client.NewKlinesService().Symbol(symbol).Interval(interval).
+					StartTime(uint64(pageStart)).EndTime(uint64(pageEnd)).
+					Limit(maxKlinesPerRequest).Do(context.Background())
+				if errs[i] == nil {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	ohlcv := &OHLCV{}
+	for _, page := range pages {
+		for _, k := range page {
+			if err := ohlcv.append(k); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return ohlcv, nil
+}
+
+// IntervalDuration converts a fixed-length Binance interval (every one but 1M).
+func IntervalDuration(interval string) (time.Duration, error) {
+	if len(interval) < 2 {
+		return 0, fmt.Errorf("price: invalid interval %q", interval)
+	}
+	n, err := strconv.Atoi(interval[:len(interval)-1])
+	units := map[byte]time.Duration{'s': time.Second, 'm': time.Minute, 'h': time.Hour, 'd': 24 * time.Hour, 'w': 7 * 24 * time.Hour}
+	unit, ok := units[interval[len(interval)-1]]
+	if err != nil || n <= 0 || !ok {
+		return 0, fmt.Errorf("price: interval %q has no fixed duration", interval)
+	}
+	return time.Duration(n) * unit, nil
 }

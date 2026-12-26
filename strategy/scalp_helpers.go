@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/wferreirauy/binance-bot/config"
 	"github.com/wferreirauy/binance-bot/indicator"
@@ -321,35 +322,30 @@ func macdHadMinSeparation(macd, signal []float64, lookback int, minSep float64, 
 	return peak >= minSep, peak
 }
 
-// effectiveTPAndSL computes take-profit / stop-loss percentages, applying
-// ATR-based overrides when configured. The caller passes the user's --tp/--sl
-// arguments; this function returns the values to actually use.
+// effectiveTPAndSL widens the take-profit / stop-loss percentages with
+// volatility. The configured values act as floors:
 //
-// Precedence:
+//	TPATRMultiplier > 0 → TP = max(TP, ATR% × multiplier)
+//	SLATRMultiplier > 0 → SL = max(SL, ATR% × multiplier)
+//	ATRStopLoss flag    → SL = max(SL, ATR% × ATRMultiplier), unless SLATRMultiplier is set
 //
-//	TPATRMultiplier > 0 → TP = ATR% × multiplier (overrides --tp)
-//	SLATRMultiplier > 0 → SL = ATR% × multiplier (overrides --sl)
-//	ATRStopLoss flag    → SL = max(SL, ATR% × ATRMultiplier)  (existing floor behaviour)
+// Replacing them instead (as before v0.15.0) left BTC with 1m targets around
+// 0.06%, far below the cost of the trade.
 func effectiveTPAndSL(cfg *config.Config, tp, sl, atr, price float64) (effTP, effSL float64) {
 	effTP, effSL = tp, sl
 	if cfg == nil || atr <= 0 || price <= 0 {
 		return
 	}
 	atrPct := atr / price * 100
-	if cfg.ScalpMode.TPATRMultiplier > 0 {
-		effTP = atrPct * cfg.ScalpMode.TPATRMultiplier
-	}
-	if cfg.ScalpMode.SLATRMultiplier > 0 {
-		effSL = atrPct * cfg.ScalpMode.SLATRMultiplier
+	effTP = math.Max(tp, atrPct*cfg.ScalpMode.TPATRMultiplier)
+	if m := cfg.ScalpMode.SLATRMultiplier; m > 0 {
+		effSL = math.Max(sl, atrPct*m)
 	} else if cfg.ScalpMode.ATRStopLoss {
 		m := cfg.ScalpMode.ATRMultiplier
 		if m <= 0 {
 			m = 1.5
 		}
-		floor := atrPct * m
-		if floor > effSL {
-			effSL = floor
-		}
+		effSL = math.Max(sl, atrPct*m)
 	}
 	return
 }

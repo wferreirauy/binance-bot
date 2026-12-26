@@ -79,7 +79,8 @@ type Config struct {
 		ActivationPct float64 `yaml:"activation-pct"`
 		TrailingPct   float64 `yaml:"trailing-pct"`
 	} `yaml:"trailing-stop"`
-	AI struct {
+	Trend TrendConfig `yaml:"trend"`
+	AI    struct {
 		Enabled   bool `yaml:"enabled"`
 		Providers struct {
 			OpenAI struct {
@@ -148,6 +149,7 @@ type Config struct {
 	Backtest struct {
 		InitialBalance float64 `yaml:"initial-balance"`
 		FeePct         float64 `yaml:"fee-pct"`
+		SlippagePct    float64 `yaml:"slippage-pct"` // adverse price per fill (0 → 0.05)
 	} `yaml:"backtest"`
 	API struct {
 		Address string `yaml:"address"`
