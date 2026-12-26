@@ -6,13 +6,14 @@
 ## Features
 
 - **Auto Trade** — Automatically detects market tendency and switches between bull/bear strategies per operation; supports forced strategy mode and waits when the account cannot fund the detected side
+- **Trend Trade** — Multi-week trend following for BTC/USDT: long or in cash, sized by volatility, with an ATR trailing stop resting on Binance, state that survives restarts and simulated orders by default. `--side short` simulates shorting the perpetual in bear markets
 - **Bull Trade** — Buy-low-sell-high strategy for uptrending markets
 - **Bear Trade** — Sell-high-buy-low strategy for downtrending markets
 - **Scalp Mode** — High-frequency micro-trading using a scoring-based entry system. v0.14.0 adds pullback-in-trend RSI, anticipatory MACD with optional consecutive-bar confirmation, Bollinger price-touch + squeeze, RSI-divergence bonus, ATR regime filter, recent-extreme guard, ATR-based TP/SL, time-stop, break-even pin, and MACD-peak exit. v0.14.2 adds the MACD `min-separation` gate so entries only fire after a meaningful prior MACD/signal gap is now closing in
 - **Advanced Indicators** — RSI (+ optional SMA smoothing), MACD, DEMA, Bollinger Bands (+ width-ratio for squeeze), ADX, ATR, Stochastic RSI, swing-extrema divergence, and volume confirmation
 - **Top Gainers Monitor** — Real-time TUI dashboard of the top 24h movers on Binance
 - **Rotation Scout Mode** — Scans a configured asset basket and rotates through a bridge asset when relative ratios become fee-adjusted opportunities
-- **Backtesting** — Runs registered strategy simulations over recent Binance candles before live trading, using the same shared entry-decision path as the live loops (smoothed RSI, ADX and volume gates included)
+- **Backtesting** — Replays years of Binance history with the live entry and exit rules, next-open fills, fees and slippage, and reports drawdown, Sharpe and a year-by-year comparison with buy & hold
 - **Managed Orders** — Optional buy/sell timeouts with partial-fill handling; unfilled entries return to scanning instead of advancing to exit monitoring
 - **Pre-Order Balance Checks** — Reads Binance spot account balances before placing orders and blocks buys/sells that exceed available free funds
 - **Persistent History API** — Stores trade/scout history in JSONL and serves it through a small local HTTP API
@@ -24,7 +25,7 @@
 - **Config Validation** — Checks the YAML config file before starting a trading session
 - **Detailed Order Reasoning** — Activity Log shows which entry/exit conditions were met (✓/✗) before each trade
 - **File Logging** — All trade events and errors are written to `binance-bot.log` alongside the TUI display
-- **Fee-Aware Targets** — Take-profit thresholds can be adjusted by live Binance taker fees plus a configurable safety buffer
+- **Fee-Aware Targets** — Take-profit is the profit you keep: the price target is raised by both Binance taker fees plus a configurable safety buffer
 
 ## Download
 
@@ -121,6 +122,56 @@ This example:
 - Use `--strategy bear` to force sell-first operations (when you hold the base coin and want to sell first).
 - Use `--strategy auto` (default) for fully automatic tendency detection.
 
+#### Trend Trade (BTC/USDT, multi-week)
+
+```bash
+# simulated: real prices, no orders, no API keys needed
+binance-bot -f binance-config.yml trend-trade -t BTC/USDT --capital 1000
+
+# real orders
+binance-bot -f binance-config.yml trend-trade -t BTC/USDT --capital 1000 --live
+
+# short the USDⓈ-M perpetual in bear markets, simulated
+binance-bot -f binance-config.yml trend-trade -t BTC/USDT --capital 1000 --side short
+
+# the same, sending the orders to the Binance futures testnet (no real money)
+binance-bot -f binance-config.yml trend-trade -t BTC/USDT --capital 1000 --side short --testnet
+```
+
+- Decides once per closed 4h candle and checks the stop on every `refresh-interval`.
+- Uses at most `--capital`, whatever else the account holds, and compounds its own results.
+- Keeps its position in `data-dir/trend-<TICKER>-<paper|live>.json`; restarting resumes it. Delete the file to start over.
+- **With `--live`, the stop is a real `STOP_LOSS` order on Binance**, placed right after the buy and moved once per closed candle. It keeps protecting the position if the bot, the computer or the connection goes down, and the next start books whatever it sold.
+  - While the bot is down the stop stays at its last level and the 10-day-low exit is not checked, so still run it under a supervisor that restarts it (systemd, Docker `--restart always`).
+  - It sells at market once triggered, so in a sharp fall the price can be worse than the stop level.
+  - The BTC it covers shows as locked in Binance. If you cancel the order, the bot places it again; to take over a position, stop the bot first and then cancel the order.
+  - If Binance rejects it, the bot logs an error, keeps retrying and enforces the same level itself.
+
+With `--side short`:
+- Prices, funding and lot sizes come from Binance USDⓈ-M futures. `--live` is refused: futures orders can only go to the testnet.
+- State is kept apart in `data-dir/trend-<TICKER>-short-<paper|testnet>.json`, so a long and a short instance can run together.
+
+##### Futures testnet
+
+Create keys on the Binance futures testnet and export them. They have their own variables, so real keys are never sent there:
+
+```bash
+export BINANCE_FUTURES_TESTNET_API_KEY=...
+export BINANCE_FUTURES_TESTNET_SECRET_KEY=...
+```
+
+The strategy signals about four times a year, so first run one complete trade on demand. It opens a minimum-size short, places its stop, moves it, cancels it and buys back, confirming each step with Binance:
+
+```bash
+binance-bot -f binance-config.yml futures-testnet-check
+```
+
+- The account must be in one-way mode with no open position in the symbol. The bot sets isolated margin and 1x leverage.
+- The stop is a `STOP_MARKET` order with `closePosition` resting on Binance (`/fapi/v1/algoOrder`), moved once per closed candle.
+- Signals use real-market candles; only orders and fills are the testnet's. Testnet prices spike up to about 20% away from the market, so its stop can fire when the real one would not. Use the testnet to check execution, not profitability.
+
+See [Trend-Trade](#trend-trade) for the rules and measured results.
+
 #### Bull Trade (uptrending markets)
 
 ```bash
@@ -175,12 +226,20 @@ Scans the configured `rotation.supported-assets` basket against `rotation.bridge
 #### Backtest
 
 ```bash
-binance-bot -f binance-config.yml backtest -t "BTC/USDT" --strategy classic-bull
+binance-bot -f binance-config.yml backtest -t "BTC/USDT" --strategy trend --days 1825
+binance-bot -f binance-config.yml backtest -t "BTC/USDT" --strategy trend-short --days 1825
+binance-bot -f sample-scalp-config.yml backtest -t "BTC/USDT" --strategy scalp-bull --days 30 -sl 1.0 -tp 0.5
 ```
 
-Runs a registered strategy over recent Binance candles using the configured indicators, starting balance, and fee assumptions. Available strategies are `classic-bull` and `scalp-bull`.
+Strategies are `trend`, `trend-short`, `classic-bull` and `scalp-bull`. `--days` defaults to 1825 for the two trend strategies and 30 for the others.
 
-As of v0.14.3, backtest strategies evaluate entries through the exact same shared decision path as live trading: smoothed RSI (`indicators.rsi.smooth-length`), the ADX gate, and volume confirmation are honored in backtests exactly as configured, instead of being skipped. Backtest results are therefore representative of live entry behavior for the same config.
+How trades are simulated:
+- Signals are read when a candle closes and filled at the **next open**; stops fill inside the candle, or at the open when price gaps through them.
+- Every fill pays `backtest.fee-pct` and `backtest.slippage-pct`.
+- `trend-short` replays perpetual futures candles, pays `trend.futures-fee-pct` instead, and books the real funding history.
+- `classic-bull` and `scalp-bull` use the live entry and exit code with your `-sl` / `-tp`. AI approval is not simulated.
+
+Before v0.15.0 the backtester replayed only ~100 candles and never closed a losing trade, so its earlier results are not meaningful.
 
 #### History API
 
@@ -215,7 +274,7 @@ These arguments apply to the `auto-trade`, `bull-trade`, and `bear-trade` comman
 | `--buy-factor`       | `-b`  | Factor to determine the target price for a LIMIT buy order.                                 | `0.9999`      |
 | `--sell-factor`      | `-s`  | Factor to determine the target price for a LIMIT sell order.                                | `1.0001`      |
 | `--round-price`      | `-rp` | Decimal precision for rounding price values.                                                | **Required**  |
-| `--round-amount`     | `-ra` | Decimal precision for rounding amount values.                                               | **Required**  |
+| `--round-amount`     | `-ra` | Decimal precision for the order quantity (BTC/USDT: `5`).                                               | **Required**  |
 | `--operations`       | `-o`  | Number of operations to execute during the trading session.                                 | `100`         |
 | `--strategy`         | `-st` | *(auto-trade only)* Force entry strategy: `bull`, `bear`, or `auto`.                       | `auto`        |
 | `--help`             | `-h`  | Show help for the command.                                                                  | -             |
@@ -236,7 +295,7 @@ These arguments apply to the `auto-trade`, `bull-trade`, and `bear-trade` comman
      binance-bot [global options] command <command args>
 
   VERSION:
-     v0.14.3
+     v0.15.0
 
   AUTHOR:
      Walter Ferreira <wferreirauy@gmail.com>
@@ -245,9 +304,11 @@ These arguments apply to the `auto-trade`, `bull-trade`, and `bear-trade` comman
      bull-trade, bt    Start a bull trade run
      bear-trade, brt   Start a bear trade run (sell high, buy back low)
      auto-trade, at    Automatically detect market tendency and trade accordingly (bull or bear)
+     trend-trade, tt   Follow the multi-week trend, long (or short, simulated or on the testnet) or in cash
+     futures-testnet-check, ftc   Open, protect and close a minimum-size short on the Binance futures testnet
      top-gainers, tg   Monitor top market gainers in real-time
      rotate-trade, rt  Scout a basket of assets and rotate through the configured bridge asset
-     backtest, btst    Backtest a registered strategy on recent Binance candles
+     backtest, btst    Backtest a strategy on Binance history, with costs and a buy & hold comparison
      serve, srv        Serve persisted trade, scout, and value history over HTTP
      validate-config, vc  Validate the configured YAML file without starting a trading session
      help, h           Shows a list of commands or help for one command
@@ -352,15 +413,15 @@ fees:
 | Field | Type | Sample | Description |
 |-------|------|--------|-------------|
 | `order-management.buy-timeout-minutes` | int | `20` | Minutes before an unfilled buy limit order is cancelled; `0` disables the timeout. |
-| `order-management.sell-timeout-minutes` | int | `20` | Minutes before an unfilled sell limit order is cancelled; `0` disables the timeout. |
-| `order-management.partial-fill-action` | string | `keep` | Partial timeout behavior: `keep` leaves the filled portion in place, `reverse` attempts a market order to unwind it. |
+| `order-management.sell-timeout-minutes` | int | `20` | Minutes before an unfilled sell limit order is cancelled; `0` disables the timeout. Take-profit orders never rest longer than 1 minute, because the stop-loss is not checked while they do. |
+| `order-management.partial-fill-action` | string | `keep` | Partial timeout behavior: `keep` manages the filled portion as a normal position, `reverse` attempts a market order to unwind it. |
 | `order-management.poll-interval-secs` | int | `5` | Seconds between order status polls. |
 | `fees.enabled` | bool | `true` | Enables fee-aware take-profit decisions. |
 | `fees.default-taker-pct` | float | `0.1` | Fallback taker fee percent when live fee lookup is unavailable. |
-| `fees.buffer-pct` | float | `0.05` | Extra safety buffer subtracted from take-profit decisions. |
+| `fees.buffer-pct` | float | `0.05` | Extra safety margin added to the take-profit target. |
 | `fees.buy-back-buffer-pct` | float | `0.2` | Percent withheld when sizing round-trip orders (buy-back, sell-back) and when scaling down orders after an insufficient-balance retry. Lower this when running with BNB fee discounts. Defaults to `0.2` when unset. |
 
-Before submitting any order, the bot checks Binance spot free balances for the required base or quote asset. Fee-aware mode subtracts estimated round-trip taker fees and `buffer-pct` from take-profit decisions. When an order is rejected with insufficient balance, the bot automatically retries once with the quantity reduced to fit the available balance (minus `buy-back-buffer-pct`).
+Before submitting any order, the bot checks Binance spot free balances for the required base or quote asset. Fee-aware mode treats `--take-profit` as the profit to keep: with `-tp 0.5` and a 0.1% fee, the price has to move 0.75% (0.5 + 2×0.1 + 0.05). When an order is rejected with insufficient balance, the bot automatically retries once with the quantity reduced to fit the available balance (minus `buy-back-buffer-pct`).
 
 ### Tendency And Indicators
 
@@ -451,6 +512,8 @@ For bull trades, the stop tracks from the highest price after activation. For be
 
 ### Scalp Mode
 
+> **Scalp mode loses money on BTC/USDT.** With `sample-scalp-config.yml` over January–December 2026 it made 4,858 trades and lost the whole balance (BTC itself fell 45%). A typical 1m move is far smaller than the ~0.3% each round trip costs in fees and slippage. Backtest any pair before using it.
+
 Scalp mode uses a score instead of requiring all entry conditions at once. The default signals are RSI pullback-in-trend, anticipatory MACD histogram, tendency / MACD zero-line gate, Bollinger price-touch, ADX strength and volume confirmation. Optional weighted scoring boosts MACD/RSI/BB (×2) and divergence (×3) so quality signals dominate quantity.
 
 ```yaml
@@ -489,7 +552,7 @@ scalp-mode:
 |-------|------|--------|-------------|
 | `scalp-mode.enabled` | bool | `false` | Enables score-based scalp entries. |
 | `scalp-mode.min-score` | int | `3` | Required score threshold (unweighted: out of 6; weighted: out of higher max with bonuses). |
-| `scalp-mode.post-buy-delay` | int | `30` | Seconds to wait after fill before exit monitoring. |
+| `scalp-mode.post-buy-delay` | int | `30` | Seconds after the fill before take-profit, time-stop and MACD exits may act. Stop-loss and trailing stop work immediately. |
 | `scalp-mode.inter-op-delay` | int | `60` | Seconds to wait between completed operations. |
 | `scalp-mode.require-rsi-exit` | bool | `true` | Requires RSI momentum confirmation for take-profit exits when true. |
 | `scalp-mode.sl-cooldown` | bool | `false` | Enables exponential backoff after consecutive stop-losses. |
@@ -508,12 +571,41 @@ scalp-mode:
 | `scalp-mode.fast-trend-gate` | bool | `false` | Accepts trend signal if either tendency aligns OR MACD line is on the bullish/bearish side of zero. |
 | `scalp-mode.tp-atr-multiplier` | float | `0.0` | If >0, take-profit becomes `max(takeProfit%, mult × ATR%)`. |
 | `scalp-mode.sl-atr-multiplier` | float | `0.0` | If >0, stop-loss becomes `max(stopLoss%, mult × ATR%)`. Overrides `atr-multiplier` when set. |
-| `scalp-mode.time-stop-bars` | int | `0` | Exits flat (P&L≥0 but TP not reached) positions after N bars. |
-| `scalp-mode.breakeven-atr-mult` | float | `0.0` | Once peak P&L ≥ mult × ATR%, pins the stop-loss to the entry price. |
+| `scalp-mode.time-stop-bars` | int | `0` | Exits flat (P&L≥0 but TP not reached) positions after N candles of `historical-prices.interval`. |
+| `scalp-mode.breakeven-atr-mult` | float | `0.0` | Once peak P&L ≥ mult × ATR%, pins the stop-loss to the entry price plus round-trip fees. |
 | `scalp-mode.min-atr-pct` | float | `0.0` | Regime filter — refuse entries when ATR% is below this threshold (dead market). |
 | `scalp-mode.max-atr-pct` | float | `0.0` | Regime filter — refuse entries when ATR% is above this threshold (chaotic market). |
-| `scalp-mode.macd-peak-exit` | bool | `false` | Exits in profit when MACD histogram rolls over for 3 consecutive bars. |
+| `scalp-mode.macd-peak-exit` | bool | `false` | Exits in profit (after fees) when MACD histogram rolls over for 3 consecutive bars. |
 | `scalp-mode.recent-extreme-bars` | int | `0` | Blocks BULL entries near a recent high (BEAR near recent low) over the given lookback. |
+
+### Trend
+
+```yaml
+trend:
+  interval: "4h"
+  entry-bars: 120
+  exit-bars: 60
+  atr-period: 14
+  atr-multiplier: 5
+  target-vol-pct: 40
+  vol-lookback: 180
+  short-regime-days: 200
+  futures-fee-pct: 0.05
+```
+
+| Field | Type | Sample | Description |
+|-------|------|--------|-------------|
+| `trend.interval` | string | `4h` | Candle interval for signals. |
+| `trend.entry-bars` | int | `120` | Buy when a candle closes above the high of the previous N candles (20 days). |
+| `trend.exit-bars` | int | `60` | Sell when a candle closes below the low of the previous N candles (10 days). |
+| `trend.atr-period` | int | `14` | ATR lookback for the trailing stop. |
+| `trend.atr-multiplier` | float | `5` | Trailing-stop distance from the highest price since entry, in ATRs. |
+| `trend.target-vol-pct` | float | `40` | Annualized volatility target. The invested share is `min(1, target / realized)`. |
+| `trend.vol-lookback` | int | `180` | Candles used to measure realized volatility. |
+| `trend.short-regime-days` | int | `200` | `--side short` only: open shorts only below the average close of the last N days. |
+| `trend.futures-fee-pct` | float | `0.05` | `--side short` only: futures taker fee per fill, percent. |
+
+Omitted fields use the values above.
 
 ### AI
 
@@ -537,6 +629,8 @@ ai:
 | `ai.providers.deepseek.model` | string | `deepseek-chat` | DeepSeek model used when `DEEPSEEK_API_KEY` is set. |
 | `ai.providers.claude.model` | string | `claude-3-5-haiku-20241022` | Claude model used when `ANTHROPIC_API_KEY` is set. |
 | `ai.min-confidence` | float | `0.5` | Minimum consensus confidence from 0.0 to 1.0. |
+
+The AI is consulted only for setups that already passed every technical rule, and an entry is blocked when no answer can be obtained.
 
 Each available provider receives technical indicators plus sentiment data, returns `BUY`, `SELL`, or `HOLD`, and is folded into the weighted consensus. Set `ai.enabled: false` for lower-latency technical-only trading, especially in scalp profiles.
 
@@ -600,6 +694,7 @@ Rotation mode persists its current asset in `data-dir/current_asset.json` and re
 backtest:
   initial-balance: 1000
   fee-pct: 0.1
+  slippage-pct: 0.05
 
 api:
   address: "127.0.0.1:8080"
@@ -609,9 +704,10 @@ api:
 |-------|------|--------|-------------|
 | `backtest.initial-balance` | float | `1000` | Starting quote-asset balance for simulations. |
 | `backtest.fee-pct` | float | `0.1` | Fee assumption for backtest trades; if zero, the default taker fee is used. |
+| `backtest.slippage-pct` | float | `0.05` | Adverse price movement per fill; `0` uses `0.05`. |
 | `api.address` | string | `127.0.0.1:8080` | Bind address for the local history API server. |
 
-Backtests use recent Binance candles and append simulated trade records. The API server exposes persisted JSONL history from the configured address.
+Backtests append their simulated trades to the history with status `BACKTEST`. The API server exposes persisted JSONL history from the configured address.
 
 ### File Logging
 
@@ -645,6 +741,61 @@ No manual intervention is required — the adjustment is transparent and logged.
 
 ## Trading Strategy Logic
 
+### Trend-Trade
+
+Buys strength and stays in cash the rest of the time. The short side is separate; see [below](#short-side-simulated-or-testnet).
+
+- **Entry**: a 4h candle closes above the highest high of the previous 20 days.
+- **Size**: the full capital when annualized volatility is at or below 40%, proportionally less above it.
+- **Exit**, whichever comes first: price touches the highest price since entry minus 5×ATR(14), or a 4h candle closes below the lowest low of the previous 10 days.
+
+#### Measured results
+
+Parameters were chosen using only August 2018 – December 2022, for the best worst case among neighboring settings rather than the highest return. 2023 onwards was then tested once. Costs: 0.1% fee and 0.05% slippage per fill.
+
+| Period | Strategy | Max drawdown | Buy & hold | Max drawdown | Trades |
+|--------|---------:|-------------:|-----------:|-------------:|-------:|
+| 2018-08 – 2022 (used to choose) | +302% | 24% | +114% | 77% | 34 |
+| **2023 – 2026-12-26 (unseen)** | **+69%** | **29%** | **+196%** | **66%** | 42 |
+
+Unseen data by year: 2023 +67% (BTC +156%), 2024 +6% (+121%), 2025 +8% (−6%), 2026 −12% (−44%).
+
+What this says:
+- It is a **risk reducer, not a way to beat BTC in a bull market**. It roughly halves the drawdown and gives up much of the upside.
+- Results fell clearly outside the period used to choose it, and from 2024 to 2026 it was about flat. Expect the future to look more like the second row than the first.
+- About two of every three trades lose; a few long trends pay for them.
+- With 0.15% slippage the unseen result drops from +69% to +57%.
+
+Past results do not guarantee future ones. Reproduce them with `backtest --strategy trend`, and run the simulated mode before risking money.
+
+#### Short side (simulated or testnet)
+
+`--side short` mirrors the rules on the USDⓈ-M perpetual, with one extra filter:
+
+- **Entry**: a 4h candle closes below the lowest low of the previous 20 days **and** below the average close of the last 200 days.
+- **Size**: same volatility rule, never more than 1x the capital.
+- **Exit**: price touches the lowest price since entry plus 5×ATR(14), or a 4h candle closes above the highest high of the previous 10 days.
+
+The channel lengths and stop are the long side's, not the best found for shorts. The filter was chosen on 2018 – 2022. Costs: 0.05% fee and 0.05% slippage per fill, plus real funding.
+
+| Period | Short side | Max drawdown | Trades |
+|--------|-----------:|-------------:|-------:|
+| 2018-08 – 2022 (used to choose) | +105% | 22% | 19 |
+| **2023 – 2026-12-26 (tested after)** | **+18%** | **32%** | 15 |
+
+By year: 2022 +31%, 2023 −6%, 2024 −14%, 2025 −5%, 2026 +54%.
+
+What this says:
+- It behaves like **insurance for bear markets, not like steady income**: it made money when BTC fell hard and lost a little in the other years. All of the 2023 – 2026 gain comes from 2026.
+- 15 trades are too few to tell skill from luck. Six neighboring channel lengths all stayed positive in 2023 – 2026 (+7% to +28%) with the filter; without it, results ranged from −27% to +4%.
+- Shorting rebounds (RSI) lost money in 32 of the 45 variants tested on 2018 – 2022.
+- Running both sides, each with its own full capital, gave +99% in 2023 – 2026 against +69% for long only, but the drawdown grew from 29% to 38%.
+- Funding barely matters here (+0.6% in total), because positions are held about 7% of the time.
+
+A real short can lose more than a spot position: price has no ceiling and futures can be liquidated.
+
+---
+
 ### Bull-Trade
 
 The `bull-trade` command is designed to operate during **bull market trends**, leveraging upward momentum to execute profitable trades.
@@ -673,10 +824,12 @@ Before submitting the buy order, the bot verifies that the account has enough fr
 The bot will exit a position through one of five mechanisms:
 
 1. **Trailing Stop-Loss** *(if enabled)*: After the price rises by `activation-pct` above buy price, the stop trails from the highest price. Triggers when price drops by `trailing-pct` from the peak.
-2. **Fixed Stop-Loss**: The price drops to the stop-loss percentage below buy price (widened by `atr-stop-loss`/`sl-atr-multiplier` if configured; pinned to entry by `breakeven-atr-mult` once peak P&L is reached). Executes immediately.
+2. **Fixed Stop-Loss**: The price drops to the stop-loss percentage below buy price (widened by `atr-stop-loss`/`sl-atr-multiplier` if configured; pinned to entry plus fees by `breakeven-atr-mult` once peak P&L is reached). Executes immediately.
 3. **Time-Stop** *(scalp, opt-in)*: Exits flat positions (P&L ≥ 0, TP not reached) after `time-stop-bars` bars.
 4. **MACD-Peak Exit** *(scalp, opt-in)*: Exits in profit when the MACD histogram rolls over (3-bar peak), locking gains before reversal.
 5. **Take Profit**: The price reaches `effectiveTP = max(takeProfit%, tp-atr-multiplier × ATR%)` AND RSI is declining (skipped in scalp mode when `require-rsi-exit: false`) AND the AI supports the exit (if enabled).
+
+A failed or partially filled exit order is retried until the position is closed. Entry conditions are read from the last **closed** candle, so signals do not repaint and match the backtest.
 
 Before submitting an exit sell order, the bot verifies that the account has enough free base-asset balance for the quantity being sold.
 
@@ -686,11 +839,13 @@ Before submitting an exit sell order, the bot verifies that the account has enou
 
 The `bear-trade` command is designed to operate during **bear market trends**, profiting from downward price movement by selling high and buying back low.
 
+> It works on spot: it sells BTC **you already own** and buys it back. It does not borrow, so it is not a futures or margin short, and it needs a BTC balance to start.
+
 #### **Sell Entry Conditions**
 
 In **classic mode**, all conditions must be met simultaneously. In **scalp mode**, `min-score` out of 6 signals must be bearish.
 
-The bot will open a short position (sell) when:
+The bot will sell when:
 
 1. **RSI**: Value is above the configured `upper-limit` (default 70), indicating the market is overbought and ripe for a reversal downward.
 2. **MACD Momentum**: The MACD line crosses below the Signal line (classic) or the MACD histogram (`macd − signal`) is falling bar-over-bar (scalp). The scalp variant fires anticipatorily: it does not require MACD to already be below signal, only that the gap is closing (or already-negative gap widening) — entering *before* the bearish crossover when momentum begins shifting down. When `indicators.macd.min-separation` is set, the signal additionally requires the histogram to have been at least that far above zero within the lookback (mirror of the bull rule).
@@ -725,7 +880,7 @@ The `auto-trade` command removes the need to manually choose between bull and be
    - `auto` (default): Detects tendency automatically and trades in whichever direction the market is trending.
    - `bull`: Forces buy-first operations — the bot waits until tendency is "up" before entering. Ideal when you only hold the quote asset (e.g., USDT).
    - `bear`: Forces sell-first operations — the bot waits until tendency is "down" before entering. Ideal when you hold the base asset and want to sell first.
-2. **Tendency Detection**: At the start of each operation, the bot fetches historical prices on the configured `tendency.interval` and compares DEMA(`fast-length`) to EMA(`slow-length`). If DEMA > EMA for the last `confirm-bars` bars the tendency is "up" (bull); if DEMA < EMA it's "down" (bear); otherwise the tendency is unconfirmed and entries are blocked.
+2. **Tendency Detection**: At the start of each operation, the bot fetches historical prices on the configured `tendency.interval` and compares DEMA(`fast-length`) to EMA(`slow-length`). If DEMA > EMA for the last `confirm-bars` bars the tendency is "up" (bull); if DEMA < EMA it's "down" (bear); otherwise the tendency is unconfirmed ("flat") and no position is opened in either direction.
 3. **Waiting for Match**: When a strategy is forced (`bull` or `bear`), the bot continuously monitors tendency and only proceeds when it matches the required direction. The TUI shows the mode with "(waiting)" until tendency aligns.
 4. **Balance-Aware Mode Selection**: Based on the detected/matched tendency, the bot switches to the appropriate strategy only if the account can fund that entry. Bull mode requires enough free quote asset for the buy, such as USDT for `XRP/USDT`; bear mode requires enough free base asset for the sell, such as XRP for `XRP/USDT`.
 5. **Live Re-detection**: During entry scanning in `auto` mode, if the tendency flips, the bot adapts only when the account can fund the new side. If the detected side cannot be funded, the bot keeps monitoring instead of exiting. In forced strategy mode, a tendency flip causes the bot to return to waiting.

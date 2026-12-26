@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/urfave/cli/v2"
@@ -16,7 +17,7 @@ import (
 func main() {
 	app := &cli.App{
 		Name:     "binance-bot",
-		Version:  "v0.14.3",
+		Version:  "v0.15.0",
 		Compiled: time.Now(),
 		Authors: []*cli.Author{
 			{
@@ -245,6 +246,59 @@ func main() {
 				},
 			},
 			{
+				Name:    "trend-trade",
+				Usage:   "Follow the multi-week trend, long (or short, simulated or on the testnet) or in cash",
+				Aliases: []string{"tt"},
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "ticker",
+						Usage:   "ticker to trade, format ABC/USD",
+						Value:   "BTC/USDT",
+						Aliases: []string{"t"},
+					},
+					&cli.Float64Flag{
+						Name:     "capital",
+						Usage:    "quote amount assigned to the strategy, eg. 1000 USDT",
+						Aliases:  []string{"c"},
+						Required: true,
+					},
+					&cli.BoolFlag{
+						Name:  "live",
+						Usage: "send real orders (long side only); without it every order is simulated",
+					},
+					&cli.StringFlag{
+						Name:  "side",
+						Usage: "long (spot), or short (USDⓈ-M perpetual, simulated or on the testnet)",
+						Value: "long",
+					},
+					&cli.BoolFlag{
+						Name:  "testnet",
+						Usage: "with --side short, send the orders to the Binance futures testnet (no real money)",
+					},
+				},
+				Action: func(cCtx *cli.Context) error {
+					return strategy.TrendTrade(cCtx.String("config-file"), cCtx.String("ticker"), cCtx.Float64("capital"), strategy.TrendOptions{
+						Side: cCtx.String("side"), Live: cCtx.Bool("live"), Testnet: cCtx.Bool("testnet"),
+					})
+				},
+			},
+			{
+				Name:    "futures-testnet-check",
+				Usage:   "Open, protect and close a minimum-size short on the Binance futures testnet",
+				Aliases: []string{"ftc"},
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "ticker",
+						Usage:   "ticker to test, format ABC/USD",
+						Value:   "BTC/USDT",
+						Aliases: []string{"t"},
+					},
+				},
+				Action: func(cCtx *cli.Context) error {
+					return strategy.FuturesTestnetCheck(cCtx.String("config-file"), cCtx.String("ticker"), os.Stdout)
+				},
+			},
+			{
 				Name:    "top-gainers",
 				Usage:   "Monitor top market gainers in real-time",
 				Aliases: []string{"tg"},
@@ -264,7 +318,7 @@ func main() {
 			},
 			{
 				Name:    "backtest",
-				Usage:   "Backtest a registered strategy on recent Binance candles",
+				Usage:   "Backtest a strategy on Binance history, with costs and a buy & hold comparison",
 				Aliases: []string{"btst"},
 				Flags: []cli.Flag{
 					&cli.StringFlag{
@@ -275,13 +329,32 @@ func main() {
 					},
 					&cli.StringFlag{
 						Name:    "strategy",
-						Usage:   "registered strategy name",
+						Usage:   "strategy to simulate: " + strings.Join(strategy.StrategyNames(), ", "),
 						Value:   "classic-bull",
 						Aliases: []string{"st"},
 					},
+					&cli.IntFlag{
+						Name:    "days",
+						Usage:   "days of history to replay (default: 30, or 1825 for the trend strategies)",
+						Aliases: []string{"d"},
+					},
+					&cli.Float64Flag{
+						Name:    "stop-loss",
+						Usage:   "Stop-Loss percentage (ignored by the trend strategies)",
+						Value:   3.0,
+						Aliases: []string{"sl"},
+					},
+					&cli.Float64Flag{
+						Name:    "take-profit",
+						Usage:   "Take profit percentage (ignored by the trend strategies)",
+						Value:   2.5,
+						Aliases: []string{"tp"},
+					},
 				},
 				Action: func(cCtx *cli.Context) error {
-					strategy.Backtest(cCtx.String("config-file"), cCtx.String("ticker"), cCtx.String("strategy"))
+					strategy.Backtest(cCtx.String("config-file"), cCtx.String("ticker"), cCtx.String("strategy"), strategy.BacktestOptions{
+						Days: cCtx.Int("days"), StopLoss: cCtx.Float64("stop-loss"), TakeProfit: cCtx.Float64("take-profit"),
+					})
 					return nil
 				},
 			},

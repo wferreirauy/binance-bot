@@ -1,6 +1,10 @@
 # Sample config for HIGH-FREQUENCY SCALP TRADING on volatile crypto tickers
 # Optimized for multiple micro-transactions per day (e.g. PEPE/USDT, SHIB/USDT, DOGE/USDT)
 #
+# WARNING: on BTC/USDT this profile lost the whole balance over 2026 in backtests:
+# 1m moves are smaller than the fees. Backtest your pair first:
+#   binance-bot -f sample-scalp-config.yml backtest -t PEPE/USDT --strategy scalp-bull --days 30 -sl 1.0 -tp 0.5
+#
 # CLI example:
 #   binance-bot bt -t PEPE/USDT -a 50 --sl 1.0 --tp 0.5 -b 0.9999 -s 1.0001 -rp 8 -ra 0 -o 500 -f scalp-config.yml
 
@@ -100,7 +104,7 @@ scalp-mode:
   tp-atr-multiplier: 1.2        # TP = max(--tp, 1.2 × ATR%) — scales with volatility
   sl-atr-multiplier: 1.5        # SL = max(--sl, 1.5 × ATR%) — overrides atr-multiplier
   time-stop-bars: 15            # close stale flat positions after 15 minutes (15 × 1m bars)
-  breakeven-atr-mult: 1.0       # pin SL to entry once peak P&L ≥ 1.0 × ATR%
+  breakeven-atr-mult: 1.0       # pin SL to entry plus fees once peak P&L ≥ 1.0 × ATR%
   min-atr-pct: 0.05             # skip entries below 0.05% ATR (dead market)
   max-atr-pct: 3.0              # skip entries above 3.0% ATR (chaotic spike)
   macd-peak-exit: true          # exit profitable trade when MACD histogram rolls over
@@ -146,6 +150,7 @@ rotation:
 backtest:
   initial-balance: 1000
   fee-pct: 0.1
+  slippage-pct: 0.05
 
 api:
   address: "127.0.0.1:8080"

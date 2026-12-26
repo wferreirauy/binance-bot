@@ -106,28 +106,22 @@ func computeEntrySignals(ohlcv *exchange.OHLCV, cfg *config.Config, tendency str
 	return sig, nil
 }
 
-// computeEntrySignalsAt computes entry signals on the candle window [0, i].
-// Backtests use this to replay decisions bar by bar on the same code path
-// as live trading.
+// computeEntrySignalsAt computes entry signals as of candle i, on the same
+// number of candles the live loops fetch (historical-prices.period). EMAs depend
+// on how much history seeds them, so a longer window would give other signals.
 func computeEntrySignalsAt(ohlcv *exchange.OHLCV, i int, cfg *config.Config, tendency string) (*entrySignals, error) {
 	if ohlcv == nil || i < 1 || i >= len(ohlcv.Closes) {
 		return nil, fmt.Errorf("entry signals: index %d out of range", i)
 	}
-	window := &exchange.OHLCV{
-		Opens:   sliceTo(ohlcv.Opens, i),
-		Highs:   sliceTo(ohlcv.Highs, i),
-		Lows:    sliceTo(ohlcv.Lows, i),
-		Closes:  sliceTo(ohlcv.Closes, i),
-		Volumes: sliceTo(ohlcv.Volumes, i),
-	}
-	return computeEntrySignals(window, cfg, tendency)
+	return computeEntrySignals(liveWindow(ohlcv, i, cfg), cfg, tendency)
 }
 
-func sliceTo(s []float64, i int) []float64 {
-	if i+1 > len(s) {
-		return s
+func liveWindow(ohlcv *exchange.OHLCV, i int, cfg *config.Config) *exchange.OHLCV {
+	from := 0
+	if period := cfg.HistoricalPrices.Period; period > 0 {
+		from = max(0, i+1-period)
 	}
-	return s[:i+1]
+	return ohlcv.Slice(from, i+1)
 }
 
 // evaluateClassicEntry applies the classic all-conditions-must-hold entry
